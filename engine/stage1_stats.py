@@ -19,9 +19,10 @@ def round_floats(obj, decimals=4):
         return [round_floats(x, decimals) for x in obj]
     return obj
 
-def analyze_data(df):
+def process_dataframe(df):
     """
-    Analyzes the dataset and returns a dictionary of computed statistics.
+    Stage 1 - Statistics Engine
+    Returns a dictionary of all computed statistics.
     """
     results = {
         "dataset_shape": {"rows": int(df.shape[0]), "columns": int(df.shape[1])},

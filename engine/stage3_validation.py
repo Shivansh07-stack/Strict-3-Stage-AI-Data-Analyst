@@ -34,12 +34,12 @@ def extract_numbers_from_json(obj):
             numbers.update(extract_numbers_from_json(v))
     return numbers
 
-def fact_check(report_text, statistics):
+def validate_report(report_text, stats_json):
     """
-    Verifies all numerical claims against the original statistics.
+    Stage 3 - Grounding Validator
     """
     text_numbers = extract_numbers_from_text(report_text)
-    json_numbers = extract_numbers_from_json(statistics)
+    json_numbers = extract_numbers_from_json(stats_json)
     
     verified_text = report_text
     flags = []

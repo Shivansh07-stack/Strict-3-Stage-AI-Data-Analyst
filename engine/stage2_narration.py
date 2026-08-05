@@ -2,9 +2,9 @@ import json
 import os
 from google import genai
 
-def draft_narrative(statistics):
+def generate_report(stats_json):
     """
-    Drafts an analytical narrative based on the provided statistics.
+    Stage 2 - Narration Engine
     """
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
@@ -24,7 +24,7 @@ CRITICAL CONSTRAINTS:
 5. Provide the report in Markdown format.
 
 JSON DATA:
-{json.dumps(statistics, indent=2)}
+{json.dumps(stats_json, indent=2)}
 """
 
     response = client.models.generate_content(

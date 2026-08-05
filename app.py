@@ -1,7 +1,7 @@
 import os
 import pandas as pd
 from flask import Flask, request, jsonify, render_template
-from pipeline import analyze_data, draft_narrative, fact_check
+from engine import process_dataframe, generate_report, validate_report
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -27,21 +27,21 @@ def analyze():
     try:
         df = pd.read_csv(file)
         
-        # Stage 1: Data Profiling
-        dataset_statistics = analyze_data(df)
+        # Stage 1: Statistics Engine
+        stats_json = process_dataframe(df)
         
-        # Stage 2: Drafting the Narrative
-        draft_report = draft_narrative(dataset_statistics)
+        # Stage 2: Narration Engine
+        draft_report = generate_report(stats_json)
         
-        # Stage 3: Fact Checking
-        fact_check_results = fact_check(draft_report, dataset_statistics)
+        # Stage 3: Grounding Validator
+        validation_results = validate_report(draft_report, stats_json)
         
         return jsonify({
-            "stats": dataset_statistics,
+            "stats": stats_json,
             "report_draft": draft_report,
-            "report_validated": fact_check_results["validated_text"],
-            "is_valid": fact_check_results["is_valid"],
-            "flags": fact_check_results["flags"]
+            "report_validated": validation_results["validated_text"],
+            "is_valid": validation_results["is_valid"],
+            "flags": validation_results["flags"]
         })
     except Exception as e:
         import traceback
