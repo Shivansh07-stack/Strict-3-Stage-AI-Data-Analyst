@@ -3,30 +3,28 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI Data Analyst Engine</title>
+    <title>Analytics Workspace</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/style.css">
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vega@5"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vega-lite@5"></script>
+    <script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
 </head>
 <body>
-    <div class="background-elements">
-        <div class="blob blob-1"></div>
-        <div class="blob blob-2"></div>
-    </div>
-    
     <header>
         <div class="logo">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.29 7 12 12 20.71 7"></polyline><line x1="12" y1="22" x2="12" y2="12"></line></svg>
-            Data Analyst AI
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="18" y="3" width="4" height="18"></rect><rect x="10" y="8" width="4" height="13"></rect><rect x="2" y="13" width="4" height="8"></rect></svg>
+            Enterprise Analytics
         </div>
     </header>
     
     <main>
-        <div class="upload-container glass-panel" id="upload-container">
-            <h1>Strict 3-Stage Analytical Pipeline</h1>
-            <p>Deterministic stats &rarr; Constrained LLM Narration &rarr; Grounding Validation</p>
+        <div class="upload-container panel-card" id="upload-container">
+            <h1>Data Profiling & Analysis</h1>
+            <p>Upload a dataset to generate verified statistical summaries and visualizations.</p>
             
             <div class="file-upload-wrapper">
                 <input type="file" id="file-input" accept=".csv" />
@@ -40,25 +38,44 @@
             
             <div id="loading" class="hidden">
                 <div class="spinner"></div>
-                <p id="loading-text">Stage 1: Computing Statistics...</p>
+                <p id="loading-text">Processing data...</p>
             </div>
         </div>
         
-        <div id="error-message" class="hidden error-toast glass-panel"></div>
+        <div id="error-message" class="hidden error-toast panel-card"></div>
 
         <div id="results" class="hidden">
-            <div class="panel raw-panel glass-panel">
+            <div class="panel raw-panel panel-card">
                 <div class="panel-header">
-                    <h2>Stage 1: Computed Statistics (JSON)</h2>
+                    <h2>Statistical Summary</h2>
                 </div>
                 <pre id="json-content"></pre>
             </div>
-            <div class="panel narrative-panel glass-panel">
+            <div class="panel narrative-panel panel-card">
                 <div class="panel-header">
-                    <h2>Stage 2 & 3: Validated Narrative</h2>
+                    <h2>Analysis Report</h2>
                     <div id="validation-status" class="status-badge"></div>
                 </div>
                 <div id="report-content" class="markdown-body"></div>
+            </div>
+            
+            <div class="panel lux-panel panel-card" id="lux-panel" style="display: none;">
+                <div class="panel-header">
+                    <h2>Visual Exploration</h2>
+                </div>
+                <div class="lux-tabs" id="lux-tabs">
+                    <!-- Tab buttons injected here -->
+                </div>
+                <div class="lux-charts-grid" id="lux-charts-grid">
+                    <!-- Vega embed targets injected here -->
+                </div>
+            </div>
+        </div>
+
+        <div id="chart-modal" class="modal hidden">
+            <div class="modal-content panel-card">
+                <span class="close-modal" id="close-modal">&times;</span>
+                <div id="modal-chart-target"></div>
             </div>
         </div>
     </main>

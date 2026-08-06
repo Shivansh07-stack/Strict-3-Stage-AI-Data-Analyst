@@ -7,3 +7,4 @@ statsmodels
 google-genai
 werkzeug
 python-dotenv
+lux-api
