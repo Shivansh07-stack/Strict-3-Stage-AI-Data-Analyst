@@ -35,9 +35,9 @@ def extract_numbers_from_text(text):
     Matches integers, decimals, comma-formatted numbers, leading-dot decimals, and
     scientific notation.
     """
-    pattern = r'-?\b\d{1,3}(?:,\d{3})*(?:\.\d+)?\b(?:e[-+]?\d+)?|-?\b\d+\.\d+\b|-?\b\.\d+\b|-?\b\d+\b'
+    pattern = r'-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+(?:[eE][-+]?\d+)?'
     numbers = []
-    for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+    for match in re.finditer(pattern, text):
         raw_str = match.group(0)
         clean_str = raw_str.replace(',', '')
         try:
@@ -112,13 +112,37 @@ def _contains_term(text_lower, term):
     return re.search(rf'(?<![a-z0-9_]){escaped}(?![a-z0-9_])', text_lower) is not None
 
 
+def _validate_claim_schema(claim):
+    """Ensure required claim fields are present and well-typed."""
+    errors = []
+    for required_field in ("fact_id", "metric", "column", "unit", "interpretation"):
+        if required_field not in claim:
+            errors.append(f"Missing required claim field '{required_field}'.")
+            continue
+        val = claim[required_field]
+        if not isinstance(val, str) or not val.strip():
+            errors.append(
+                f"Malformed claim field '{required_field}': expected a non-empty string."
+            )
+
+    for optional_field in ("group", "reporting_period", "section"):
+        if optional_field in claim and claim[optional_field] is not None:
+            if not isinstance(claim[optional_field], str) or not claim[optional_field].strip():
+                errors.append(
+                    f"Malformed claim field '{optional_field}': expected a string or null."
+                )
+
+    return errors
+
+
 def _check_metric_consistency(claim, fact, interpretation):
     errors = []
     fact_metric = _norm_str(fact.get("metric"))
-    if "metric" in claim and claim["metric"] is not None:
-        if _norm_str(claim["metric"]) != fact_metric:
+    claim_metric = claim.get("metric")
+    if isinstance(claim_metric, str) and claim_metric.strip():
+        if _norm_str(claim_metric) != fact_metric:
             errors.append(
-                f"Metric mismatch: claimed '{claim['metric']}', expected '{fact.get('metric')}'."
+                f"Metric mismatch: claimed '{claim_metric}', expected '{fact.get('metric')}'."
             )
 
     text_lower = interpretation.lower()
@@ -129,7 +153,6 @@ def _check_metric_consistency(claim, fact, interpretation):
         for other_metric, patterns in _METRIC_EXCLUSIVE_KEYWORDS.items():
             if other_metric == fact_metric:
                 continue
-            # Share family terms like "correlation" or "missing" or "outliers"
             if set(patterns) & set(own_patterns):
                 continue
             if any(re.search(pat, text_lower) for pat in patterns):
@@ -144,25 +167,25 @@ def _check_metric_consistency(claim, fact, interpretation):
 def _check_column_consistency(claim, fact, interpretation, known_columns):
     errors = []
     fact_col = _norm_str(fact.get("column"))
-    if "column" in claim and claim["column"] is not None:
-        if _norm_str(claim["column"]) != fact_col:
+    claim_col = claim.get("column")
+    if isinstance(claim_col, str) and claim_col.strip():
+        if _norm_str(claim_col) != fact_col:
             errors.append(
-                f"Column mismatch: claimed '{claim['column']}', expected '{fact.get('column')}'."
+                f"Column mismatch: claimed '{claim_col}', expected '{fact.get('column')}'."
             )
 
     text_lower = interpretation.lower()
     allowed_cols = _fact_column_components(fact)
     if "__dataset__" not in allowed_cols:
-        mentions_own_col = any(_contains_term(text_lower, col) for col in allowed_cols)
-        if not mentions_own_col:
-            other_mentioned = [
-                col for col in known_columns
-                if col.lower() not in allowed_cols and _contains_term(text_lower, col)
-            ]
-            if other_mentioned:
-                errors.append(
-                    f"Column mismatch in interpretation: mentions {other_mentioned}, expected '{fact.get('column')}'."
-                )
+        other_mentioned = [
+            col for col in known_columns
+            if col.lower() not in allowed_cols and _contains_term(text_lower, col)
+        ]
+        if other_mentioned:
+            errors.append(
+                f"Column mismatch or unsupported cross-column reference in interpretation: "
+                f"mentions {other_mentioned}, expected '{fact.get('column')}'."
+            )
 
     return errors
 
@@ -173,7 +196,7 @@ def _check_group_consistency(claim, fact, interpretation, facts):
     claim_group = claim.get("group")
 
     if fact_group is not None:
-        if claim_group is None or _norm_str(claim_group) != _norm_str(fact_group):
+        if not isinstance(claim_group, str) or _norm_str(claim_group) != _norm_str(fact_group):
             errors.append(
                 f"Group mismatch: claimed '{claim_group}', expected '{fact_group}'."
             )
@@ -191,27 +214,26 @@ def _check_group_consistency(claim, fact, interpretation, facts):
             and _norm_str(f.get("column")) == _norm_str(fact.get("column"))
             and _norm_str(f.get("group")) != _norm_str(fact_group)
         }
-        if not _contains_term(text_lower, str(fact_group)):
-            conflicting = [g for g in sibling_groups if _contains_term(text_lower, g)]
-            if conflicting:
-                errors.append(
-                    f"Group mismatch in interpretation: mentions {conflicting}, expected '{fact_group}'."
-                )
+        conflicting = [g for g in sibling_groups if _contains_term(text_lower, g)]
+        if conflicting and not _contains_term(text_lower, str(fact_group)):
+            errors.append(
+                f"Group mismatch in interpretation: mentions {conflicting}, expected '{fact_group}'."
+            )
 
     return errors
 
 
-def _check_reporting_period_consistency(claim, fact, interpretation):
+def _check_reporting_period_consistency(claim, fact, interpretation, known_periods):
     errors = []
     fact_period = fact.get("reporting_period")
     claim_period = claim.get("reporting_period")
+    text_lower = interpretation.lower()
 
     if fact_period is not None:
-        if claim_period is None or _norm_str(claim_period) != _norm_str(fact_period):
+        if not isinstance(claim_period, str) or _norm_str(claim_period) != _norm_str(fact_period):
             errors.append(
                 f"Reporting period mismatch: claimed '{claim_period}', expected '{fact_period}'."
             )
-        text_lower = interpretation.lower()
         period_lower = str(fact_period).lower()
         if period_lower.startswith("first_half") and "second_half" not in period_lower:
             if re.search(r"\bsecond[\s_-]+half\b", text_lower) and not re.search(r"\bfirst[\s_-]+half\b", text_lower):
@@ -223,6 +245,15 @@ def _check_reporting_period_consistency(claim, fact, interpretation):
                 errors.append(
                     f"Reporting period contradiction: mentions first half for '{fact_period}'."
                 )
+
+        other_periods = [
+            p for p in known_periods
+            if _norm_str(p) != _norm_str(fact_period) and _contains_term(text_lower, p)
+        ]
+        if other_periods:
+            errors.append(
+                f"Reporting period contradiction in interpretation: mentions {other_periods}, expected '{fact_period}'."
+            )
     elif claim_period is not None:
         errors.append(
             f"Unexpected reporting_period '{claim_period}' for non-periodic fact '{fact.get('fact_id')}'."
@@ -234,10 +265,11 @@ def _check_reporting_period_consistency(claim, fact, interpretation):
 def _check_unit_consistency(claim, fact, interpretation):
     errors = []
     fact_unit = _norm_str(fact.get("unit"))
-    if "unit" in claim and claim["unit"] is not None:
-        if _norm_str(claim["unit"]) != fact_unit:
+    claim_unit = claim.get("unit")
+    if isinstance(claim_unit, str) and claim_unit.strip():
+        if _norm_str(claim_unit) != fact_unit:
             errors.append(
-                f"Unit mismatch: claimed '{claim['unit']}', expected '{fact.get('unit')}'."
+                f"Unit mismatch: claimed '{claim_unit}', expected '{fact.get('unit')}'."
             )
 
     text_lower = interpretation.lower()
@@ -252,7 +284,7 @@ def _check_unit_consistency(claim, fact, interpretation):
             break
 
     if fact_unit != "percent" and fact_unit not in ("correlation_r", "correlation_r_delta"):
-        if re.search(r"(?:%|percent(?:age)?)", text_lower):
+        if re.search(r"(?:%|\bpercent(?:age)?\b)", text_lower):
             errors.append(
                 f"Unit mismatch in interpretation: mentions percentage while fact unit is '{fact.get('unit')}'."
             )
@@ -266,7 +298,13 @@ def _check_interpretation_against_evidence(fact, interpretation):
     and check directional/qualitative consistency with the fact value.
     """
     errors = []
-    fact_value = float(fact["value"])
+    raw_val = fact.get("value")
+    if raw_val is None or isinstance(raw_val, bool):
+        return [f"Fact '{fact.get('fact_id')}' has a missing or non-numeric value."]
+    try:
+        fact_value = float(raw_val)
+    except (TypeError, ValueError):
+        return [f"Fact '{fact.get('fact_id')}' has an invalid numeric value '{raw_val}'."]
 
     # 1. Strict numeric verification (no 0-10 exception)
     for num_info in extract_numbers_from_text(interpretation):
@@ -276,9 +314,29 @@ def _check_interpretation_against_evidence(fact, interpretation):
                 f"(expected {fact['value']} for {fact['fact_id']})."
             )
 
-    # 2. Directional / semantic consistency checks
+    # 2. Directional / semantic & qualitative consistency checks
     text_lower = interpretation.lower()
     metric = _norm_str(fact.get("metric"))
+
+    # Disallow causal assertions on statistical/correlational evidence
+    if re.search(
+        r"\b(?:causes?|caused\s+by|proves?\s+causation|directly\s+causes?|leads?\s+to\s+higher|drives?\s+up)\b",
+        text_lower,
+    ):
+        errors.append(
+            f"Unsupported causal claim in interpretation for observational metric '{fact.get('metric')}'."
+        )
+
+    # Disallow temporal/forecasting claims on static non-periodic facts
+    if fact.get("reporting_period") is None and not str(metric).startswith("segment"):
+        if re.search(
+            r"\b(?:over\s+time|year-over-year|month-over-month|upward\s+trend|downward\s+trend|"
+            r"will\s+continue\s+to|forecast(?:ed|s)?|grew\s+compared\s+to\s+last)\b",
+            text_lower,
+        ):
+            errors.append(
+                f"Unsupported temporal/trend claim for non-temporal fact '{fact.get('fact_id')}'."
+            )
 
     if metric in ("pearson_r", "spearman_r", "segment1_pearson_r", "segment2_pearson_r"):
         if fact_value > 0 and re.search(r"\b(?:negative(?:ly)?\s+correlat|inversely\s+correlat)\w*", text_lower):
@@ -289,17 +347,46 @@ def _check_interpretation_against_evidence(fact, interpretation):
             errors.append(
                 f"Interpretation claims positive correlation, but {metric} is negative ({fact['value']})."
             )
-        if abs(fact_value) >= 0.7 and re.search(r"\b(?:no\s+correlation|negligible\s+correlation|uncorrelated)\b", text_lower):
+        if abs(fact_value) >= 0.5 and re.search(r"\b(?:no\s+correlation|negligible\s+correlation|uncorrelated|weak\s+correlation)\b", text_lower):
             errors.append(
-                f"Interpretation claims negligible/no correlation, but |{metric}| is {abs(fact_value):.4f}."
+                f"Interpretation understates correlation as weak/negligible, but |{metric}| is {abs(fact_value):.4f}."
             )
-        if abs(fact_value) < 0.3 and re.search(r"\b(?:very\s+strong|strong|perfect)\s+correlation\b", text_lower):
+        if abs(fact_value) < 0.5 and re.search(r"\b(?:very\s+strong|strong|perfect)\s+correlation\b", text_lower):
             errors.append(
-                f"Interpretation claims strong correlation, but |{metric}| is {abs(fact_value):.4f}."
+                f"Interpretation overstates correlation strength, but |{metric}| is {abs(fact_value):.4f}."
+            )
+        elif abs(fact_value) < 0.7 and re.search(r"\b(?:very\s+strong|perfect)\s+correlation\b", text_lower):
+            errors.append(
+                f"Interpretation overstates correlation as very strong/perfect, but |{metric}| is {abs(fact_value):.4f}."
+            )
+        elif abs(fact_value) < 0.99 and re.search(r"\bperfect\s+correlation\b", text_lower):
+            errors.append(
+                f"Interpretation claims perfect correlation, but |{metric}| is {abs(fact_value):.4f}."
+            )
+
+    elif metric == "segmented_pearson_r_change":
+        if fact_value > 0 and re.search(r"\b(?:negative\s+change|declined|decreased|dropped)\b", text_lower):
+            errors.append(
+                f"Interpretation claims a decline/negative change, but segmented change is +{fact['value']}."
+            )
+        if fact_value < 0 and re.search(r"\b(?:positive\s+change|increased|grew|rose)\b", text_lower):
+            errors.append(
+                f"Interpretation claims an increase, but segmented change is {fact['value']}."
+            )
+
+    elif metric == "pearson_p_corrected":
+        if fact_value >= 0.05 and not re.search(r"\bnot\s+statistically\s+significant\b", text_lower):
+            if re.search(r"\bstatistically\s+significant\b", text_lower):
+                errors.append(
+                    f"Interpretation claims statistical significance, but FDR p-value is {fact['value']} (>= 0.05)."
+                )
+        if fact_value < 0.05 and re.search(r"\b(?:not\s+statistically\s+significant|insignificant)\b", text_lower):
+            errors.append(
+                f"Interpretation claims non-significance, but FDR p-value is {fact['value']} (< 0.05)."
             )
 
     elif metric == "normality_p_value":
-        is_normal = fact.get("metadata", {}).get("is_normal")
+        is_normal = (fact.get("metadata") or {}).get("is_normal")
         if is_normal is None:
             is_normal = fact_value > 0.05
         asserts_non_normal = re.search(
@@ -327,6 +414,24 @@ def _check_interpretation_against_evidence(fact, interpretation):
         if fact_value < -0.5 and re.search(r"\b(?:right-skewed|positively\s+skewed)\b", text_lower):
             errors.append(
                 f"Interpretation claims positive/right skew, but skew is {fact['value']}."
+            )
+        if abs(fact_value) <= 0.2 and re.search(r"\b(?:heavily|strongly|highly|extremely)\s+skewed\b", text_lower):
+            errors.append(
+                f"Interpretation claims heavy skewness, but skew is near symmetric ({fact['value']})."
+            )
+        if abs(fact_value) >= 1.0 and re.search(r"\b(?:symmetric(?:al)?|unskewed|no\s+skew)\b", text_lower):
+            errors.append(
+                f"Interpretation claims symmetry, but skew magnitude is {fact['value']}."
+            )
+
+    elif metric in ("std", "iqr"):
+        if fact_value == 0 and re.search(r"\b(?:high\s+variance|wide\s+spread|widely\s+dispersed|volatile)\b", text_lower):
+            errors.append(
+                f"Interpretation claims high dispersion, but {metric} is 0."
+            )
+        if fact_value > 0 and re.search(r"\b(?:zero\s+variance|no\s+variation|completely\s+constant)\b", text_lower):
+            errors.append(
+                f"Interpretation claims zero variance, but {metric} is {fact['value']}."
             )
 
     elif metric in ("missing_count", "missing_percent", "outlier_count", "outlier_percent", "multivariate_outlier_count", "multivariate_outlier_percent"):
@@ -393,23 +498,38 @@ def validate_report(draft_claims, stats_json):
     Stage 3 - Grounding Validator & Report Renderer
 
     Validates each structured claim against the Stage 1 evidence registry:
-    1. Does the fact_id exist?
-    2. Does the metric match?
-    3. Does the column match?
-    4. Is the group correct, when applicable?
-    5. Is the reporting_period correct, when applicable?
-    6. Does the unit match?
-    7. Does the interpretation agree with the evidence (with NO 0-10 exemption)?
+    1. Required fields present and properly typed
+    2. Does the fact_id exist?
+    3. Does the metric match?
+    4. Does the column match?
+    5. Is the group correct, when applicable?
+    6. Is the reporting_period correct, when applicable?
+    7. Does the unit match?
+    8. Does the interpretation agree with the evidence (with NO 0-10 exemption)?
 
     Inserts verified numerical values from the registry into the rendered report.
     """
-    facts = stats_json.get("facts", [])
+    if not isinstance(stats_json, dict) or not isinstance(stats_json.get("facts"), list):
+        msg = "Invalid or missing 'facts' registry in Stage 1 statistics."
+        return {
+            "is_valid": False,
+            "flags": [{"claim_index": 0, "fact_id": None, "reasons": [msg]}],
+            "verified_claims": [],
+            "validated_text": f"<mark class='unverified' title='{html.escape(msg, quote=True)}'>{html.escape(msg)}</mark>",
+        }
+
+    facts = stats_json["facts"]
     facts_by_id = {
         fact["fact_id"]: fact
         for fact in facts
-        if isinstance(fact, dict) and "fact_id" in fact
+        if isinstance(fact, dict) and isinstance(fact.get("fact_id"), str)
     }
     known_columns = _extract_column_tokens(facts)
+    known_periods = {
+        str(f["reporting_period"])
+        for f in facts
+        if isinstance(f, dict) and f.get("reporting_period")
+    }
 
     payload, parse_error = _parse_claims_payload(draft_claims)
     if parse_error is not None or not isinstance(payload.get("claims"), list):
@@ -442,38 +562,40 @@ def validate_report(draft_claims, stats_json):
             })
             continue
 
-        fact_id = claim.get("fact_id")
-        interpretation = str(claim.get("interpretation") or "").strip()
-        errors = []
+        raw_fact_id = claim.get("fact_id")
+        raw_interp = claim.get("interpretation")
+        safe_fact_id = raw_fact_id if isinstance(raw_fact_id, str) else str(raw_fact_id)
+        interpretation = raw_interp.strip() if isinstance(raw_interp, str) else ""
 
-        if not fact_id or fact_id not in facts_by_id:
-            errors.append(f"Unknown or missing fact_id '{fact_id}'.")
+        schema_errors = _validate_claim_schema(claim)
+
+        if not isinstance(raw_fact_id, str) or not raw_fact_id.strip() or raw_fact_id not in facts_by_id:
+            if not any("fact_id" in err for err in schema_errors):
+                schema_errors.append(f"Unknown or missing fact_id '{raw_fact_id}'.")
             flags.append({
                 "claim_index": idx,
-                "fact_id": fact_id,
-                "reasons": errors,
-                "interpretation": interpretation,
+                "fact_id": safe_fact_id if raw_fact_id is not None else None,
+                "reasons": schema_errors,
+                "interpretation": interpretation or str(raw_interp or ""),
             })
             continue
 
-        fact = facts_by_id[fact_id]
-
-        if not interpretation:
-            errors.append("Missing interpretation text.")
+        fact = facts_by_id[raw_fact_id]
+        errors = list(schema_errors)
 
         errors.extend(_check_metric_consistency(claim, fact, interpretation))
         errors.extend(_check_column_consistency(claim, fact, interpretation, known_columns))
         errors.extend(_check_group_consistency(claim, fact, interpretation, facts))
-        errors.extend(_check_reporting_period_consistency(claim, fact, interpretation))
+        errors.extend(_check_reporting_period_consistency(claim, fact, interpretation, known_periods))
         errors.extend(_check_unit_consistency(claim, fact, interpretation))
         errors.extend(_check_interpretation_against_evidence(fact, interpretation))
 
         if errors:
             flags.append({
                 "claim_index": idx,
-                "fact_id": fact_id,
+                "fact_id": raw_fact_id,
                 "reasons": errors,
-                "interpretation": interpretation,
+                "interpretation": interpretation or str(raw_interp or ""),
             })
             continue
 
@@ -481,7 +603,7 @@ def validate_report(draft_claims, stats_json):
         rendered_line = _render_claim_markdown(claim, fact)
         sections.setdefault(section, []).append(rendered_line)
         verified_claims.append({
-            "fact_id": fact_id,
+            "fact_id": raw_fact_id,
             "metric": fact["metric"],
             "column": fact["column"],
             "value": fact["value"],

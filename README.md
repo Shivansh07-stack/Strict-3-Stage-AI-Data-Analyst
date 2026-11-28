@@ -47,7 +47,7 @@ This project separates **statistical evidence** from **language generation** thr
 
 1. **Stage 1 — Evidence Registry (`engine/stage1_stats.py`)**: Computes all statistics deterministically in Python and assigns every verifiable metric a sequential `fact_id` with `metric`, `column`, `value`, `unit`, and optional `group` / `reporting_period`.
 2. **Stage 2 — Evidence-Referenced Narration (`engine/stage2_narration.py`)**: Gemini receives *only* the `facts` registry (never raw CSV rows) and returns structured JSON claims referencing each `fact_id`.
-3. **Stage 3 — Context-Aware Grounding Validator & Renderer (`engine/stage3_validation.py`)**: Validates every claim against its cited fact (`fact_id`, `metric`, `column`, `group`, `reporting_period`, `unit`, and interpretation consistency with **no `0–10` small-number exemption**), and **Python inserts the verified numerical values directly into the final Markdown and PDF reports**.
+3. **Stage 3 — Context-Aware Grounding Validator & Renderer (`engine/stage3_validation.py`)**: Validates every claim against its cited fact (`fact_id`, required claim schema, `metric`, `column` with cross-column blocking, `group`, `reporting_period`, `unit`, and qualitative/numeric interpretation consistency with **no `0–10` small-number exemption**), and **Python inserts the verified numerical values directly into the final Markdown and PDF reports**.
 
 ---
 
@@ -137,11 +137,18 @@ Open `http://127.0.0.1:5000` in your browser, upload a `.csv` file, explore the 
 
 # 🧪 Testing
 
-Run the unit test suite (covers Stage 3 context-aware grounding, Stage 2 structured claims parsing, PDF export, and Stage 1 evidence registry/dashboard aggregations when scientific dependencies are installed):
+Run the unit test suite (`25` test cases covering Stage 3 single-fault & multi-fault grounding scenarios, Stage 2 structured claims parsing, PDF export, and Stage 1 evidence registry/dashboard aggregations when scientific dependencies are installed):
 
 ```bash
 python -m unittest tests/test_grounding_pipeline.py -v
 ```
+
+### Verified Grounding Scenarios
+- Correct fact + correct interpretation → **Pass** (Python inserts verified numbers/units from the registry)
+- Unknown `fact_id`, wrong `metric`, wrong `column` (including cross-column leaks), wrong `group`, wrong `reporting_period`, or wrong `unit` → **Reject**
+- Reversed correlation direction, overstated correlation strength, causal claims on correlations, false significance (`p >= 0.05`), normality/skew reversals, or ungrounded temporal trends → **Reject**
+- Unsupported numbers (including `0–10`, decimals, scientific notation) → **Reject**
+- Missing, `null`, or malformed claim fields and multi-fault error combinations → **Reject** with every fault flagged and isolated from verified claims
 
 ---
 

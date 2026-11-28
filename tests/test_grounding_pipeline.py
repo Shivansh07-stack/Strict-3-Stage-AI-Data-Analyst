@@ -176,11 +176,21 @@ class TestStage3GroundingValidator(unittest.TestCase):
 
     def test_unknown_fact_id_rejected(self):
         result = validate_report(
-            {"claims": [{"fact_id": "fact_999", "interpretation": "Made up claim."}]},
+            {
+                "claims": [
+                    {
+                        "fact_id": "fact_999",
+                        "metric": "mean",
+                        "column": "revenue",
+                        "unit": "INR",
+                        "interpretation": "Made up claim.",
+                    }
+                ]
+            },
             _sample_registry(),
         )
         self.assertFalse(result["is_valid"])
-        self.assertIn("Unknown or missing fact_id", result["flags"][0]["reasons"][0])
+        self.assertTrue(any("Unknown or missing fact_id" in r for r in result["flags"][0]["reasons"]))
 
     def test_metric_and_column_mismatch_rejected(self):
         result = validate_report(
@@ -340,6 +350,353 @@ class TestStage3GroundingValidator(unittest.TestCase):
         result = validate_report("The average returns was 1200.", _sample_registry())
         self.assertFalse(result["is_valid"])
         self.assertIn("<mark class='unverified'", result["validated_text"])
+
+
+class TestValidatorScenariosAndCombinations(unittest.TestCase):
+    """Explicit single-fault and multi-fault validator verification scenarios."""
+
+    def setUp(self):
+        self.registry = _sample_registry()
+        self.registry["facts"].extend([
+            {
+                "fact_id": "fact_008",
+                "metric": "pearson_r",
+                "column": "revenue vs ad_spend",
+                "value": 0.35,
+                "unit": "correlation_r",
+                "group": None,
+                "reporting_period": None,
+                "metadata": {"col1": "revenue", "col2": "ad_spend"},
+            },
+            {
+                "fact_id": "fact_009",
+                "metric": "pearson_p_corrected",
+                "column": "revenue vs ad_spend",
+                "value": 0.14,
+                "unit": "p_value",
+                "group": None,
+                "reporting_period": None,
+                "metadata": {"col1": "revenue", "col2": "ad_spend"},
+            },
+            {
+                "fact_id": "fact_010",
+                "metric": "segment2_pearson_r",
+                "column": "revenue vs ad_spend",
+                "value": 0.41,
+                "unit": "correlation_r",
+                "group": "order_date",
+                "reporting_period": "second_half (2025-07-01 to 2025-12-31)",
+                "metadata": {"col1": "revenue", "col2": "ad_spend"},
+            },
+        ])
+
+    def test_01_correct_fact_correct_interpretation_passes(self):
+        result = validate_report(
+            {
+                "claims": [
+                    {
+                        "fact_id": "fact_001",
+                        "metric": "mean",
+                        "column": "revenue",
+                        "unit": "INR",
+                        "group": None,
+                        "reporting_period": None,
+                        "interpretation": "Average revenue reflects typical order value.",
+                    }
+                ]
+            },
+            self.registry,
+        )
+        self.assertTrue(result["is_valid"])
+        self.assertEqual(result["flags"], [])
+        self.assertIn("**1,200 INR**", result["validated_text"])
+
+    def test_02_correct_fact_id_wrong_metric_rejected(self):
+        result = validate_report(
+            {
+                "claims": [
+                    {
+                        "fact_id": "fact_001",
+                        "metric": "median",
+                        "column": "revenue",
+                        "unit": "INR",
+                        "interpretation": "The median revenue value is reported.",
+                    }
+                ]
+            },
+            self.registry,
+        )
+        self.assertFalse(result["is_valid"])
+        self.assertTrue(any("Metric mismatch" in r for r in result["flags"][0]["reasons"]))
+
+    def test_03_correct_metric_wrong_column_rejected(self):
+        # Even if structured column says 'revenue', mentioning 'returns' in interpretation must fail,
+        # and structured column='returns' on fact_001 must fail.
+        for bad_claim in (
+            {
+                "fact_id": "fact_001",
+                "metric": "mean",
+                "column": "returns",
+                "unit": "INR",
+                "interpretation": "Average returns are high.",
+            },
+            {
+                "fact_id": "fact_001",
+                "metric": "mean",
+                "column": "revenue",
+                "unit": "INR",
+                "interpretation": "Average revenue is much higher than returns.",
+            },
+        ):
+            result = validate_report({"claims": [bad_claim]}, self.registry)
+            self.assertFalse(result["is_valid"])
+            self.assertTrue(any("Column mismatch" in r for r in result["flags"][0]["reasons"]))
+
+    def test_04_correct_correlation_reversed_direction_rejected(self):
+        result = validate_report(
+            {
+                "claims": [
+                    {
+                        "fact_id": "fact_008",
+                        "metric": "pearson_r",
+                        "column": "revenue vs ad_spend",
+                        "unit": "correlation_r",
+                        "interpretation": "Revenue and ad_spend are negatively correlated.",
+                    }
+                ]
+            },
+            self.registry,
+        )
+        self.assertFalse(result["is_valid"])
+        self.assertTrue(
+            any("negative correlation" in r.lower() for r in result["flags"][0]["reasons"])
+        )
+
+    def test_05_correct_value_wrong_unit_rejected(self):
+        result = validate_report(
+            {
+                "claims": [
+                    {
+                        "fact_id": "fact_001",
+                        "metric": "mean",
+                        "column": "revenue",
+                        "unit": "USD",
+                        "interpretation": "Average revenue was 1,200 USD.",
+                    }
+                ]
+            },
+            self.registry,
+        )
+        self.assertFalse(result["is_valid"])
+        self.assertTrue(any("Unit mismatch" in r for r in result["flags"][0]["reasons"]))
+
+    def test_06_correct_value_wrong_reporting_period_rejected(self):
+        result = validate_report(
+            {
+                "claims": [
+                    {
+                        "fact_id": "fact_004",
+                        "metric": "segment1_pearson_r",
+                        "column": "revenue vs ad_spend",
+                        "unit": "correlation_r",
+                        "group": "order_date",
+                        "reporting_period": "second_half (2025-07-01 to 2025-12-31)",
+                        "interpretation": "Revenue and ad_spend correlate strongly in the second half.",
+                    }
+                ]
+            },
+            self.registry,
+        )
+        self.assertFalse(result["is_valid"])
+        self.assertTrue(
+            any("Reporting period" in r for r in result["flags"][0]["reasons"])
+        )
+
+    def test_07_unsupported_number_in_interpretation_rejected(self):
+        for bad_num_text in (
+            "Average return count is 9.",
+            "Average return count is 0.",
+            "Average return count is 1e2.",
+            "Average return count is 1200.",
+        ):
+            result = validate_report(
+                {
+                    "claims": [
+                        {
+                            "fact_id": "fact_002",
+                            "metric": "mean",
+                            "column": "returns",
+                            "unit": "count",
+                            "interpretation": bad_num_text,
+                        }
+                    ]
+                },
+                self.registry,
+            )
+            self.assertFalse(result["is_valid"], msg=f"Should reject: {bad_num_text}")
+            self.assertTrue(
+                any("Unverified or mismatched number" in r for r in result["flags"][0]["reasons"])
+            )
+
+    def test_08_unsupported_qualitative_claims_rejected(self):
+        unsupported_cases = [
+            # Causal claim on correlation
+            {
+                "fact_id": "fact_008",
+                "metric": "pearson_r",
+                "column": "revenue vs ad_spend",
+                "unit": "correlation_r",
+                "interpretation": "Ad_spend directly causes higher revenue.",
+            },
+            # Overstated strength (r=0.35 claimed as strong)
+            {
+                "fact_id": "fact_008",
+                "metric": "pearson_r",
+                "column": "revenue vs ad_spend",
+                "unit": "correlation_r",
+                "interpretation": "Revenue and ad_spend show a very strong correlation.",
+            },
+            # Claiming significance when p=0.14 >= 0.05
+            {
+                "fact_id": "fact_009",
+                "metric": "pearson_p_corrected",
+                "column": "revenue vs ad_spend",
+                "unit": "p_value",
+                "interpretation": "The relationship between revenue and ad_spend is statistically significant.",
+            },
+            # Temporal trend on static non-periodic fact
+            {
+                "fact_id": "fact_001",
+                "metric": "mean",
+                "column": "revenue",
+                "unit": "INR",
+                "interpretation": "Revenue shows an upward trend over time.",
+            },
+        ]
+        for claim in unsupported_cases:
+            result = validate_report({"claims": [claim]}, self.registry)
+            self.assertFalse(result["is_valid"], msg=f"Should reject qualitative claim: {claim}")
+            self.assertEqual(len(result["verified_claims"]), 0)
+
+    def test_09_missing_or_malformed_claim_fields_rejected(self):
+        malformed_claims = [
+            # Missing required 'metric', 'column', 'unit'
+            {"fact_id": "fact_001", "interpretation": "Revenue is high."},
+            # None / empty field values
+            {"fact_id": "fact_001", "metric": None, "column": "revenue", "unit": "", "interpretation": "Revenue is high."},
+            # Unhashable / wrong types (must not crash!)
+            {"fact_id": ["fact_001"], "metric": 123, "column": {}, "unit": "INR", "interpretation": ["bad"]},
+            # Non-dict claim item
+            "raw string claim",
+        ]
+        for bad_claim in malformed_claims:
+            result = validate_report({"claims": [bad_claim]}, self.registry)
+            self.assertFalse(result["is_valid"], msg=f"Should reject malformed claim: {bad_claim}")
+            self.assertEqual(len(result["verified_claims"]), 0)
+            self.assertGreater(len(result["flags"]), 0)
+
+        # Malformed stats_json registry
+        bad_reg_result = validate_report({"claims": []}, {"facts": None})
+        self.assertFalse(bad_reg_result["is_valid"])
+
+    def test_10_combined_errors_all_detected_together(self):
+        # Combination A: wrong metric + wrong column + wrong unit + unsupported number (7) + causal claim
+        combo_a = validate_report(
+            {
+                "claims": [
+                    {
+                        "fact_id": "fact_001",
+                        "metric": "median",
+                        "column": "returns",
+                        "unit": "USD",
+                        "interpretation": "Median returns of 7 USD directly causes higher sales.",
+                    }
+                ]
+            },
+            self.registry,
+        )
+        self.assertFalse(combo_a["is_valid"])
+        reasons_a = " | ".join(combo_a["flags"][0]["reasons"])
+        self.assertIn("Metric mismatch", reasons_a)
+        self.assertIn("Column mismatch", reasons_a)
+        self.assertIn("Unit mismatch", reasons_a)
+        self.assertIn("Unverified or mismatched number '7'", reasons_a)
+        self.assertIn("Unsupported causal claim", reasons_a)
+
+        # Combination B: wrong group + wrong reporting period + reversed correlation + unsupported number (0.99)
+        combo_b = validate_report(
+            {
+                "claims": [
+                    {
+                        "fact_id": "fact_004",
+                        "metric": "segment1_pearson_r",
+                        "column": "revenue vs ad_spend",
+                        "unit": "correlation_r",
+                        "group": "wrong_date_col",
+                        "reporting_period": "second_half (2025-07-01 to 2025-12-31)",
+                        "interpretation": "Revenue and ad_spend are negatively correlated at 0.99 in the second half.",
+                    }
+                ]
+            },
+            self.registry,
+        )
+        self.assertFalse(combo_b["is_valid"])
+        reasons_b = " | ".join(combo_b["flags"][0]["reasons"])
+        self.assertIn("Group mismatch", reasons_b)
+        self.assertIn("Reporting period", reasons_b)
+        self.assertIn("negative correlation", reasons_b.lower())
+        self.assertIn("Unverified or mismatched number '0.99'", reasons_b)
+
+        # Combination C: missing fields + temporal claim + unsupported small integer (3)
+        combo_c = validate_report(
+            {
+                "claims": [
+                    {
+                        "fact_id": "fact_002",
+                        "metric": "mean",
+                        "column": None,
+                        "interpretation": "Returns grew by 3 over time.",
+                    }
+                ]
+            },
+            self.registry,
+        )
+        self.assertFalse(combo_c["is_valid"])
+        reasons_c = " | ".join(combo_c["flags"][0]["reasons"])
+        self.assertIn("Malformed claim field 'column'", reasons_c)
+        self.assertIn("Missing required claim field 'unit'", reasons_c)
+        self.assertIn("Unsupported temporal/trend claim", reasons_c)
+        self.assertIn("Unverified or mismatched number '3'", reasons_c)
+
+    def test_11_mixed_valid_and_invalid_claims_isolates_failures(self):
+        result = validate_report(
+            {
+                "claims": [
+                    {
+                        "fact_id": "fact_002",
+                        "metric": "mean",
+                        "column": "returns",
+                        "unit": "count",
+                        "interpretation": "The average return count is relatively low.",
+                    },
+                    {
+                        "fact_id": "fact_001",
+                        "metric": "median",
+                        "column": "revenue",
+                        "unit": "USD",
+                        "interpretation": "Median revenue was 500 USD.",
+                    },
+                ]
+            },
+            self.registry,
+        )
+        self.assertFalse(result["is_valid"])
+        self.assertEqual(len(result["verified_claims"]), 1)
+        self.assertEqual(result["verified_claims"][0]["fact_id"], "fact_002")
+        self.assertEqual(len(result["flags"]), 1)
+        self.assertEqual(result["flags"][0]["fact_id"], "fact_001")
+        self.assertIn("**4 count**", result["validated_text"])
+        self.assertIn("Rejected / Unverified Claims", result["validated_text"])
 
 
 class TestStage2NarrationMocked(unittest.TestCase):
