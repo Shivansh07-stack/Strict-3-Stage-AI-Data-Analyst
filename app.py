@@ -53,19 +53,21 @@ def analyze():
                     except Exception:
                         pass
         
-        # Stage 1: Statistics Engine
+        # Stage 1: Statistics Engine & Evidence Registry
         stats_json = process_dataframe(df)
         
-        # Stage 2: Narration Engine
-        draft_report = generate_report(stats_json)
+        # Stage 2: Narration Engine (Structured Evidence-Backed Claims)
+        draft_claims = generate_report(stats_json)
         
-        # Stage 3: Grounding Validator
-        validation_results = validate_report(draft_report, stats_json)
+        # Stage 3: Grounding Validator & Report Renderer
+        validation_results = validate_report(draft_claims, stats_json)
         
         return jsonify({
             "stats": stats_json,
-            "report_draft": draft_report,
+            "facts_count": len(stats_json.get("facts", [])),
+            "report_draft": draft_claims,
             "report_validated": validation_results["validated_text"],
+            "verified_claims": validation_results["verified_claims"],
             "is_valid": validation_results["is_valid"],
             "flags": validation_results["flags"],
             "lux_charts": lux_charts

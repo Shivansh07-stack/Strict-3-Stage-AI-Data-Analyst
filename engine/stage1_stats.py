@@ -1,45 +1,134 @@
-import pandas as pd
+import re
+import warnings
 import numpy as np
+import pandas as pd
 from scipy import stats
 from sklearn.ensemble import IsolationForest
 import statsmodels.stats.multitest as smm
-import warnings
 
 warnings.filterwarnings('ignore')
 
+
 def round_floats(obj, decimals=4):
-    """Recursively round floats in dictionary to make them predictable for LLM"""
-    if isinstance(obj, float):
-        if np.isnan(obj) or np.isinf(obj):
+    """Recursively round floats in a nested structure for predictable JSON output."""
+    if isinstance(obj, (float, np.floating)):
+        val = float(obj)
+        if np.isnan(val) or np.isinf(val):
             return None
-        return round(obj, decimals)
-    elif isinstance(obj, dict):
+        return round(val, decimals)
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, dict):
         return {k: round_floats(v, decimals) for k, v in obj.items()}
-    elif isinstance(obj, list):
+    if isinstance(obj, list):
         return [round_floats(x, decimals) for x in obj]
     return obj
+
+
+def _infer_unit(col_name, dtype):
+    """Infer a sensible unit label from a column name and dtype."""
+    name = str(col_name).lower()
+    currency_patterns = [
+        (r'(?:^|[_\s(\[])inr(?:$|[_\s)\]])|rupee', 'INR'),
+        (r'(?:^|[_\s(\[])usd(?:$|[_\s)\]])|\$', 'USD'),
+        (r'(?:^|[_\s(\[])eur(?:$|[_\s)\]])|€', 'EUR'),
+        (r'(?:^|[_\s(\[])gbp(?:$|[_\s)\]])|£', 'GBP'),
+    ]
+    for pattern, unit in currency_patterns:
+        if re.search(pattern, name):
+            return unit
+
+    if re.search(r'percent|pct|%', name):
+        return 'percent'
+    if re.search(r'(?:^|[_\s])(days?)(?:$|[_\s])', name):
+        return 'days'
+    if re.search(r'(?:^|[_\s])(hours?|hrs?)(?:$|[_\s])', name):
+        return 'hours'
+    if re.search(r'(?:^|[_\s])(seconds?|secs?)(?:$|[_\s])', name):
+        return 'seconds'
+    if pd.api.types.is_integer_dtype(dtype) and re.search(
+        r'count|num|qty|quantity|returns?|orders?|items?|units?|visits?|clicks?|users?',
+        name,
+    ):
+        return 'count'
+    return 'value'
+
+
+class EvidenceRegistry:
+    """Builds sequentially identified statistical facts for downstream grounding."""
+
+    def __init__(self):
+        self._facts = []
+
+    def add_fact(
+        self,
+        metric,
+        column,
+        value,
+        unit,
+        group=None,
+        reporting_period=None,
+        metadata=None,
+    ):
+        """Register a numeric statistical fact if its value is finite."""
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, (float, np.floating)):
+            if np.isnan(value) or np.isinf(value):
+                return None
+            clean_value = round(float(value), 4)
+        elif isinstance(value, (int, np.integer)):
+            clean_value = int(value)
+        else:
+            return None
+
+        fact_id = f"fact_{len(self._facts) + 1:03d}"
+        fact = {
+            "fact_id": fact_id,
+            "metric": metric,
+            "column": str(column),
+            "value": clean_value,
+            "unit": unit,
+            "group": str(group) if group is not None else None,
+            "reporting_period": str(reporting_period) if reporting_period is not None else None,
+        }
+        if metadata:
+            fact["metadata"] = round_floats(metadata, 4)
+        self._facts.append(fact)
+        return fact
+
+    @property
+    def facts(self):
+        return self._facts
+
 
 def process_dataframe(df):
     """
     Stage 1 - Statistics Engine
-    Returns a dictionary of all computed statistics.
+    Computes descriptive, correlation, temporal, and outlier statistics and
+    registers every verifiable numerical finding in `results["facts"]`.
     """
+    df = df.copy()
+    registry = EvidenceRegistry()
     results = {
         "dataset_shape": {"rows": int(df.shape[0]), "columns": int(df.shape[1])},
         "columns": {},
         "correlations": [],
-        "outliers": {}
+        "outliers": {},
+        "facts": [],
     }
-    
+
+    registry.add_fact("row_count", "__dataset__", int(df.shape[0]), "rows")
+    registry.add_fact("column_count", "__dataset__", int(df.shape[1]), "columns")
+
     numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
     categorical_cols = df.select_dtypes(exclude=[np.number]).columns.tolist()
     datetime_cols = df.select_dtypes(include=['datetime', 'datetimetz']).columns.tolist()
-    
+
     # Try to infer datetime columns if none detected
     if not datetime_cols:
-        for col in categorical_cols:
+        for col in list(categorical_cols):
             try:
-                # We use strict inference to avoid mistakenly converting string to date
                 temp = pd.to_datetime(df[col], format='mixed', errors='coerce')
                 if temp.notnull().sum() > len(temp) * 0.5:
                     df[col] = temp
@@ -49,130 +138,234 @@ def process_dataframe(df):
                 pass
 
     # 1. Univariate profiling
+    row_count = df.shape[0]
     for col in df.columns:
         col_data = df[col]
         missing_count = int(col_data.isnull().sum())
-        missing_pct = float(missing_count / df.shape[0])
+        missing_percent = float((missing_count / row_count) * 100) if row_count > 0 else 0.0
         unique_count = int(col_data.nunique())
-        
+
         col_info = {
             "dtype": str(col_data.dtype),
             "missing_count": missing_count,
-            "missing_percent": missing_pct,
-            "unique_count": unique_count
+            "missing_percent": missing_percent,
+            "unique_count": unique_count,
         }
-        
+
+        registry.add_fact("missing_count", col, missing_count, "count")
+        registry.add_fact("missing_percent", col, missing_percent, "percent")
+        registry.add_fact("unique_count", col, unique_count, "count")
+
         if col in numeric_cols:
             valid_data = col_data.dropna()
+            unit = _infer_unit(col, col_data.dtype)
             if len(valid_data) > 0:
+                mean_val = float(valid_data.mean())
+                median_val = float(valid_data.median())
+                std_val = float(valid_data.std())
+                skew_val = float(valid_data.skew())
+                kurt_val = float(valid_data.kurtosis())
+                iqr_val = float(stats.iqr(valid_data))
+
                 col_info.update({
-                    "mean": float(valid_data.mean()),
-                    "median": float(valid_data.median()),
-                    "std": float(valid_data.std()),
-                    "skew": float(valid_data.skew()),
-                    "kurtosis": float(valid_data.kurtosis()),
-                    "iqr": float(stats.iqr(valid_data))
+                    "mean": mean_val,
+                    "median": median_val,
+                    "std": std_val,
+                    "skew": skew_val,
+                    "kurtosis": kurt_val,
+                    "iqr": iqr_val,
                 })
+
+                registry.add_fact("mean", col, mean_val, unit)
+                registry.add_fact("median", col, median_val, unit)
+                registry.add_fact("std", col, std_val, unit)
+                registry.add_fact("skew", col, skew_val, "coefficient")
+                registry.add_fact("kurtosis", col, kurt_val, "coefficient")
+                registry.add_fact("iqr", col, iqr_val, unit)
+
                 # Normality testing
                 if len(valid_data) >= 3:
                     try:
                         if len(valid_data) < 5000:
-                            stat, p = stats.shapiro(valid_data.sample(min(len(valid_data), 4999), random_state=42))
+                            _, p_val = stats.shapiro(
+                                valid_data.sample(min(len(valid_data), 4999), random_state=42)
+                            )
                         else:
-                            stat, p = stats.normaltest(valid_data)
-                        col_info["is_normal"] = bool(p > 0.05)
-                        col_info["normality_p_value"] = float(p)
+                            _, p_val = stats.normaltest(valid_data)
+                        is_normal = bool(p_val > 0.05)
+                        col_info["is_normal"] = is_normal
+                        col_info["normality_p_value"] = float(p_val)
+                        registry.add_fact(
+                            "normality_p_value",
+                            col,
+                            float(p_val),
+                            "p_value",
+                            metadata={"is_normal": is_normal},
+                        )
                     except Exception:
                         pass
-        
+
         elif col in categorical_cols:
             valid_data = col_data.dropna()
             if len(valid_data) > 0:
                 freq = valid_data.value_counts().head(5).to_dict()
                 col_info["top_frequencies"] = {str(k): int(v) for k, v in freq.items()}
                 col_info["mode"] = str(valid_data.mode().iloc[0])
-                
+                for category_val, count_val in col_info["top_frequencies"].items():
+                    registry.add_fact(
+                        "top_category_count",
+                        col,
+                        count_val,
+                        "count",
+                        group=category_val,
+                    )
+
         results["columns"][col] = col_info
 
     # 2. Correlation analysis
     if len(numeric_cols) >= 2:
         corr_records = []
         p_values = []
-        
+
         for i in range(len(numeric_cols)):
             for j in range(i + 1, len(numeric_cols)):
                 col1 = numeric_cols[i]
                 col2 = numeric_cols[j]
-                
+
                 valid_mask = df[col1].notnull() & df[col2].notnull()
                 x = df.loc[valid_mask, col1]
                 y = df.loc[valid_mask, col2]
-                
+
                 if len(x) > 2:
                     try:
                         pearson_r, pearson_p = stats.pearsonr(x, y)
                         spearman_r, spearman_p = stats.spearmanr(x, y)
-                        
+                        if np.isnan(pearson_r) or np.isnan(pearson_p):
+                            continue
+
                         record = {
                             "col1": col1,
                             "col2": col2,
                             "pearson_r": float(pearson_r),
                             "pearson_p_raw": float(pearson_p),
                             "spearman_r": float(spearman_r),
-                            "spearman_p_raw": float(spearman_p)
+                            "spearman_p_raw": float(spearman_p),
                         }
                         corr_records.append(record)
                         p_values.append(pearson_p)
                     except Exception:
                         pass
-                    
+
         # Multiple comparison correction
         if p_values:
-            reject, pvals_corrected, _, _ = smm.multipletests(p_values, alpha=0.05, method='fdr_bh')
+            _, pvals_corrected, _, _ = smm.multipletests(p_values, alpha=0.05, method='fdr_bh')
             for idx, record in enumerate(corr_records):
                 record["pearson_p_corrected"] = float(pvals_corrected[idx])
                 is_interesting = abs(record["pearson_r"]) > 0.3 and record["pearson_p_corrected"] < 0.05
                 record["is_interesting"] = bool(is_interesting)
-                
-            results["correlations"] = [r for r in corr_records if r.get("is_interesting")]
-            results["correlations"].sort(key=lambda x: abs(x["pearson_r"]), reverse=True)
-            results["correlations"] = results["correlations"][:15]
+
+            interesting = [r for r in corr_records if r.get("is_interesting")]
+            interesting.sort(key=lambda x: abs(x["pearson_r"]), reverse=True)
+            results["correlations"] = interesting[:15]
+
+            for corr in results["correlations"]:
+                pair_label = f"{corr['col1']} vs {corr['col2']}"
+                pair_meta = {"col1": corr["col1"], "col2": corr["col2"]}
+                registry.add_fact(
+                    "pearson_r",
+                    pair_label,
+                    corr["pearson_r"],
+                    "correlation_r",
+                    metadata=pair_meta,
+                )
+                registry.add_fact(
+                    "pearson_p_corrected",
+                    pair_label,
+                    corr["pearson_p_corrected"],
+                    "p_value",
+                    metadata=pair_meta,
+                )
+                registry.add_fact(
+                    "spearman_r",
+                    pair_label,
+                    corr["spearman_r"],
+                    "correlation_r",
+                    metadata=pair_meta,
+                )
 
     # 3. Segmented/temporal analysis (Optional, if datetime exists)
     if datetime_cols and len(numeric_cols) >= 2:
         results["segmented_correlations"] = []
         time_col = datetime_cols[0]
-        # Sort by time
         df_sorted = df.sort_values(by=time_col).dropna(subset=[time_col])
         if len(df_sorted) > 10:
-            # Simple split: two halves
             midpoint = len(df_sorted) // 2
             df_h1 = df_sorted.iloc[:midpoint]
             df_h2 = df_sorted.iloc[midpoint:]
-            
+
+            h1_period = f"first_half ({df_h1[time_col].min().date()} to {df_h1[time_col].max().date()})"
+            h2_period = f"second_half ({df_h2[time_col].min().date()} to {df_h2[time_col].max().date()})"
+            diff_period = f"{h1_period} vs {h2_period}"
+
             for corr in results.get("correlations", []):
                 col1 = corr["col1"]
                 col2 = corr["col2"]
-                
-                # H1
+
                 mask1 = df_h1[col1].notnull() & df_h1[col2].notnull()
-                r1, _ = stats.pearsonr(df_h1.loc[mask1, col1], df_h1.loc[mask1, col2]) if mask1.sum() > 2 else (0, 1)
-                
-                # H2
+                r1, _ = (
+                    stats.pearsonr(df_h1.loc[mask1, col1], df_h1.loc[mask1, col2])
+                    if mask1.sum() > 2
+                    else (0.0, 1.0)
+                )
+
                 mask2 = df_h2[col1].notnull() & df_h2[col2].notnull()
-                r2, _ = stats.pearsonr(df_h2.loc[mask2, col1], df_h2.loc[mask2, col2]) if mask2.sum() > 2 else (0, 1)
-                
-                if abs(r1 - r2) > 0.3: # Meaningful change
+                r2, _ = (
+                    stats.pearsonr(df_h2.loc[mask2, col1], df_h2.loc[mask2, col2])
+                    if mask2.sum() > 2
+                    else (0.0, 1.0)
+                )
+
+                if not np.isnan(r1) and not np.isnan(r2) and abs(r1 - r2) > 0.3:
+                    change = float(r2 - r1)
+                    pair_label = f"{col1} vs {col2}"
                     results["segmented_correlations"].append({
                         "col1": col1,
                         "col2": col2,
                         "split_col": time_col,
                         "segment1_pearson_r": float(r1),
                         "segment2_pearson_r": float(r2),
-                        "change": float(r2 - r1)
+                        "change": change,
                     })
+                    registry.add_fact(
+                        "segment1_pearson_r",
+                        pair_label,
+                        float(r1),
+                        "correlation_r",
+                        group=time_col,
+                        reporting_period=h1_period,
+                    )
+                    registry.add_fact(
+                        "segment2_pearson_r",
+                        pair_label,
+                        float(r2),
+                        "correlation_r",
+                        group=time_col,
+                        reporting_period=h2_period,
+                    )
+                    registry.add_fact(
+                        "segmented_pearson_r_change",
+                        pair_label,
+                        change,
+                        "correlation_r_delta",
+                        group=time_col,
+                        reporting_period=diff_period,
+                        metadata={
+                            "segment1_pearson_r": float(r1),
+                            "segment2_pearson_r": float(r2),
+                        },
+                    )
 
-    # 4. Outlier detection
+    # 4. Univariate Outlier detection
     for col in numeric_cols:
         valid_data = df[col].dropna()
         if len(valid_data) > 0:
@@ -181,13 +374,17 @@ def process_dataframe(df):
             iqr = q3 - q1
             lower_bound = q1 - 1.5 * iqr
             upper_bound = q3 + 1.5 * iqr
-            
+
             outliers = valid_data[(valid_data < lower_bound) | (valid_data > upper_bound)]
             if len(outliers) > 0:
+                outlier_count = int(len(outliers))
+                outlier_pct = float((outlier_count / len(valid_data)) * 100)
                 results["outliers"][col] = {
-                    "count": int(len(outliers)),
-                    "percentage": float(len(outliers) / len(valid_data))
+                    "count": outlier_count,
+                    "percentage": outlier_pct,
                 }
+                registry.add_fact("outlier_count", col, outlier_count, "count")
+                registry.add_fact("outlier_percent", col, outlier_pct, "percent")
 
     # 5. Multivariate Outliers
     if len(numeric_cols) >= 2 and len(df) > 50:
@@ -195,9 +392,13 @@ def process_dataframe(df):
         clf = IsolationForest(random_state=42, contamination=0.05)
         preds = clf.fit_predict(df_num)
         outlier_count = int((preds == -1).sum())
+        outlier_pct = float((outlier_count / len(df)) * 100)
         results["multivariate_outliers"] = {
             "count": outlier_count,
-            "percentage": float(outlier_count / len(df))
+            "percentage": outlier_pct,
         }
+        registry.add_fact("multivariate_outlier_count", "__dataset__", outlier_count, "count")
+        registry.add_fact("multivariate_outlier_percent", "__dataset__", outlier_pct, "percent")
 
+    results["facts"] = registry.facts
     return round_floats(results, 4)

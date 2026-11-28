@@ -10,7 +10,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const validationStatus = document.getElementById('validation-status');
     const errorMessage = document.getElementById('error-message');
     const luxPanel = document.getElementById('lux-panel');
-    const luxIframe = document.getElementById('lux-iframe');
 
     fileInput.addEventListener('change', (e) => {
         if (e.target.files.length > 0) {
@@ -34,7 +33,7 @@ document.addEventListener('DOMContentLoaded', () => {
         results.classList.add('hidden');
         loading.classList.remove('hidden');
         analyzeBtn.disabled = true;
-        
+
         let loadingState = 0;
         const states = [
             "Profiling dataset...",
@@ -42,7 +41,7 @@ document.addEventListener('DOMContentLoaded', () => {
             "Generating analysis report...",
             "Finalizing visualizations..."
         ];
-        
+
         const interval = setInterval(() => {
             loadingState = Math.min(loadingState + 1, states.length - 1);
             loadingText.textContent = states[loadingState];
@@ -66,19 +65,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
             // Display Results
             results.classList.remove('hidden');
-            
+
             // JSON
             jsonContent.textContent = JSON.stringify(data.stats, null, 2);
-            
+
             // Validation Status
+            const verifiedCount = Array.isArray(data.verified_claims) ? data.verified_claims.length : 0;
             if (data.is_valid) {
-                validationStatus.textContent = '✓ 100% Grounded';
+                validationStatus.textContent = `✓ 100% Grounded (${verifiedCount} verified)`;
                 validationStatus.className = 'status-badge valid';
             } else {
-                validationStatus.textContent = `⚠ ${data.flags.length} Unverified Claims`;
+                validationStatus.textContent = `⚠ ${data.flags.length} Rejected Claim(s)`;
                 validationStatus.className = 'status-badge invalid';
             }
-            
+
             // Render Markdown
             reportContent.innerHTML = marked.parse(data.report_validated);
 
@@ -89,17 +89,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 const gridContainer = document.getElementById('lux-charts-grid');
                 tabsContainer.innerHTML = '';
                 gridContainer.innerHTML = '';
-                
+
                 let isFirst = true;
                 for (const [category, charts] of Object.entries(data.lux_charts)) {
                     if (charts.length === 0) continue;
-                    
+
                     const btn = document.createElement('button');
                     btn.className = `lux-tab-btn ${isFirst ? 'active' : ''}`;
                     btn.textContent = `${category} (${charts.length})`;
                     btn.onclick = () => renderLuxCategory(category, charts, btn);
                     tabsContainer.appendChild(btn);
-                    
+
                     if (isFirst) {
                         renderLuxCategory(category, charts, btn);
                         isFirst = false;
@@ -108,7 +108,7 @@ document.addEventListener('DOMContentLoaded', () => {
             } else {
                 luxPanel.style.display = 'none';
             }
-            
+
         } catch (error) {
             clearInterval(interval);
             loading.classList.add('hidden');
@@ -121,32 +121,32 @@ document.addEventListener('DOMContentLoaded', () => {
     function renderLuxCategory(category, charts, btnElement) {
         document.querySelectorAll('.lux-tab-btn').forEach(btn => btn.classList.remove('active'));
         btnElement.classList.add('active');
-        
+
         const gridContainer = document.getElementById('lux-charts-grid');
         gridContainer.innerHTML = '';
-        
+
         charts.forEach((spec, index) => {
             const chartDiv = document.createElement('div');
             chartDiv.className = 'lux-chart-container';
             const chartId = `vega-target-${category.replace(/\s+/g, '-')}-${index}`;
             chartDiv.id = chartId;
             gridContainer.appendChild(chartDiv);
-            
+
             chartDiv.addEventListener('click', () => {
                 const modal = document.getElementById('chart-modal');
                 modal.classList.remove('hidden');
-                
+
                 const modalSpec = JSON.parse(JSON.stringify(spec));
                 modalSpec.width = 700;
                 if (modalSpec.height) {
                     modalSpec.height = 400; // scale up height to look good
                 }
-                
+
                 vegaEmbed('#modal-chart-target', modalSpec, {
                     actions: { export: true, source: true, compiled: false, editor: true }
                 }).catch(console.error);
             });
-            
+
             // Render using Vega-Embed
             vegaEmbed(`#${chartId}`, spec, {
                 actions: { export: true, source: false, compiled: false, editor: false }
@@ -157,12 +157,12 @@ document.addEventListener('DOMContentLoaded', () => {
     // Modal Close Logic
     const modal = document.getElementById('chart-modal');
     const closeModal = document.getElementById('close-modal');
-    
+
     closeModal.addEventListener('click', () => {
         modal.classList.add('hidden');
         document.getElementById('modal-chart-target').innerHTML = '';
     });
-    
+
     modal.addEventListener('click', (e) => {
         if (e.target === modal) {
             modal.classList.add('hidden');
