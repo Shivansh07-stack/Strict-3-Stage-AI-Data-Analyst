@@ -8,3 +8,4 @@ google-genai
 werkzeug
 python-dotenv
 lux-api
+fpdf2

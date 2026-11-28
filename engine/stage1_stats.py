@@ -401,4 +401,170 @@ def process_dataframe(df):
         registry.add_fact("multivariate_outlier_percent", "__dataset__", outlier_pct, "percent")
 
     results["facts"] = registry.facts
+    results["dashboard"] = _build_dashboard_data(
+        df=df,
+        numeric_cols=numeric_cols,
+        categorical_cols=categorical_cols,
+        datetime_cols=datetime_cols,
+        results=results,
+    )
     return round_floats(results, 4)
+
+
+def _build_dashboard_data(df, numeric_cols, categorical_cols, datetime_cols, results):
+    """Build compact, pre-aggregated chart data for the interactive frontend dashboard."""
+    total_cells = int(df.shape[0] * df.shape[1]) if df.shape[0] and df.shape[1] else 0
+    total_missing = int(df.isnull().sum().sum()) if total_cells else 0
+    overall_missing_pct = float((total_missing / total_cells) * 100) if total_cells else 0.0
+    total_uni_outliers = sum(item.get("count", 0) for item in results.get("outliers", {}).values())
+    multi_outliers = results.get("multivariate_outliers", {}).get("count", 0)
+
+    kpis = {
+        "rows": int(df.shape[0]),
+        "columns": int(df.shape[1]),
+        "numeric_columns": len(numeric_cols),
+        "categorical_columns": len(categorical_cols),
+        "datetime_columns": len(datetime_cols),
+        "total_missing_cells": total_missing,
+        "overall_missing_percent": overall_missing_pct,
+        "interesting_correlations": len(results.get("correlations", [])),
+        "total_univariate_outliers": int(total_uni_outliers),
+        "multivariate_outliers": int(multi_outliers),
+        "facts_count": len(results.get("facts", [])),
+    }
+
+    missing_by_column = [
+        {
+            "column": str(col),
+            "missing_count": info["missing_count"],
+            "missing_percent": info["missing_percent"],
+        }
+        for col, info in results.get("columns", {}).items()
+    ]
+    missing_by_column.sort(key=lambda x: x["missing_percent"], reverse=True)
+
+    distributions = {}
+    for col in numeric_cols:
+        valid = df[col].dropna()
+        if len(valid) == 0:
+            continue
+        q1 = float(valid.quantile(0.25))
+        median = float(valid.median())
+        q3 = float(valid.quantile(0.75))
+        iqr = q3 - q1
+        lower_fence = q1 - 1.5 * iqr
+        upper_fence = q3 + 1.5 * iqr
+        outlier_info = results.get("outliers", {}).get(col, {"count": 0, "percentage": 0.0})
+
+        bin_count = min(18, max(5, int(np.sqrt(len(valid)))))
+        counts, bin_edges = np.histogram(valid.to_numpy(dtype=float), bins=bin_count)
+        histogram = []
+        for idx in range(len(counts)):
+            start = float(bin_edges[idx])
+            end = float(bin_edges[idx + 1])
+            histogram.append({
+                "bin_start": start,
+                "bin_end": end,
+                "bin_label": f"{start:.2g} – {end:.2g}",
+                "count": int(counts[idx]),
+            })
+
+        distributions[str(col)] = {
+            "histogram": histogram,
+            "boxplot": {
+                "min": float(valid.min()),
+                "q1": q1,
+                "median": median,
+                "q3": q3,
+                "max": float(valid.max()),
+                "lower_fence": float(lower_fence),
+                "upper_fence": float(upper_fence),
+                "outlier_count": outlier_info["count"],
+                "outlier_percent": outlier_info["percentage"],
+            },
+        }
+
+    categorical_breakdowns = {}
+    for col in categorical_cols:
+        valid = df[col].dropna()
+        if len(valid) == 0:
+            continue
+        vc = valid.astype(str).value_counts().head(10)
+        categorical_breakdowns[str(col)] = [
+            {"category": str(k), "count": int(v)} for k, v in vc.items()
+        ]
+
+    # Full correlation matrix (capped at first 12 numeric cols for heatmap clarity)
+    heatmap_cols = numeric_cols[:12]
+    correlation_matrix = []
+    if len(heatmap_cols) >= 2:
+        corr_df = df[heatmap_cols].corr(method="pearson")
+        for col_x in heatmap_cols:
+            for col_y in heatmap_cols:
+                val = corr_df.loc[col_x, col_y]
+                correlation_matrix.append({
+                    "x": str(col_x),
+                    "y": str(col_y),
+                    "pearson_r": None if pd.isna(val) else float(val),
+                })
+
+    # Capped sample for interactive X vs Y scatter plot
+    group_cols = [
+        c for c in categorical_cols
+        if 1 < df[c].nunique(dropna=True) <= 12
+    ][:3]
+    scatter_cols = numeric_cols[:12] + group_cols
+    scatter_sample = []
+    if len(numeric_cols) >= 2 and len(df) > 0:
+        sample_df = df[scatter_cols].sample(min(len(df), 400), random_state=42)
+        for _, row in sample_df.iterrows():
+            item = {}
+            for col in scatter_cols:
+                val = row[col]
+                if pd.isna(val):
+                    item[str(col)] = None
+                elif col in numeric_cols:
+                    item[str(col)] = float(val)
+                else:
+                    item[str(col)] = str(val)
+            scatter_sample.append(item)
+
+    # Time-series summary if a datetime column exists
+    time_series = None
+    if datetime_cols and numeric_cols:
+        time_col = datetime_cols[0]
+        ts_df = df[[time_col] + numeric_cols[:8]].dropna(subset=[time_col]).sort_values(time_col)
+        if len(ts_df) >= 2:
+            if len(ts_df) > 60:
+                bucket_idx = np.linspace(0, 59, len(ts_df), dtype=int)
+                ts_df = ts_df.assign(_bucket=bucket_idx)
+                grouped = ts_df.groupby("_bucket", as_index=False).agg(
+                    {time_col: "first", **{c: "mean" for c in numeric_cols[:8]}}
+                )
+            else:
+                grouped = ts_df
+            rows_list = []
+            for _, row in grouped.iterrows():
+                entry = {"timestamp": pd.Timestamp(row[time_col]).isoformat()}
+                for c in numeric_cols[:8]:
+                    val = row[c]
+                    entry[str(c)] = None if pd.isna(val) else float(val)
+                rows_list.append(entry)
+            time_series = {
+                "time_column": str(time_col),
+                "numeric_columns": [str(c) for c in numeric_cols[:8]],
+                "points": rows_list,
+            }
+
+    return {
+        "kpis": kpis,
+        "numeric_columns": [str(c) for c in numeric_cols],
+        "categorical_columns": [str(c) for c in categorical_cols],
+        "group_columns": [str(c) for c in group_cols],
+        "missing_by_column": missing_by_column,
+        "distributions": distributions,
+        "categorical_breakdowns": categorical_breakdowns,
+        "correlation_matrix": correlation_matrix,
+        "scatter_sample": scatter_sample,
+        "time_series": time_series,
+    }

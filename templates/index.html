@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -13,52 +14,157 @@
     <script src="https://cdn.jsdelivr.net/npm/vega-lite@5"></script>
     <script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
 </head>
+
 <body>
     <header>
         <div class="logo">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="18" y="3" width="4" height="18"></rect><rect x="10" y="8" width="4" height="13"></rect><rect x="2" y="13" width="4" height="8"></rect></svg>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round">
+                <rect x="18" y="3" width="4" height="18"></rect>
+                <rect x="10" y="8" width="4" height="13"></rect>
+                <rect x="2" y="13" width="4" height="8"></rect>
+            </svg>
             Enterprise Analytics
         </div>
     </header>
-    
+
     <main>
         <div class="upload-container panel-card" id="upload-container">
             <h1>Data Profiling & Analysis</h1>
-            <p>Upload a dataset to generate verified statistical summaries and visualizations.</p>
-            
+            <p>Upload a dataset to generate verified statistical summaries, interactive dashboards, and PDF reports.</p>
+
             <div class="file-upload-wrapper">
                 <input type="file" id="file-input" accept=".csv" />
                 <label for="file-input" class="file-label">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                        <polyline points="17 8 12 3 7 8"></polyline>
+                        <line x1="12" y1="3" x2="12" y2="15"></line>
+                    </svg>
                     <span id="file-name">Choose a CSV file</span>
                 </label>
             </div>
-            
+
             <button id="analyze-btn" disabled>Run Analysis</button>
-            
+
             <div id="loading" class="hidden">
                 <div class="spinner"></div>
                 <p id="loading-text">Processing data...</p>
             </div>
         </div>
-        
+
         <div id="error-message" class="hidden error-toast panel-card"></div>
 
         <div id="results" class="hidden">
+            <!-- KPI Summary Strip -->
+            <section id="kpi-grid" class="kpi-grid"></section>
+
             <div class="panel raw-panel panel-card">
                 <div class="panel-header">
                     <h2>Statistical Summary</h2>
+                    <span id="facts-badge" class="status-badge neutral">0 Facts</span>
                 </div>
                 <pre id="json-content"></pre>
             </div>
             <div class="panel narrative-panel panel-card">
                 <div class="panel-header">
                     <h2>Analysis Report</h2>
-                    <div id="validation-status" class="status-badge"></div>
+                    <div class="header-actions">
+                        <div id="validation-status" class="status-badge"></div>
+                        <button id="export-pdf-btn" class="secondary-btn" disabled title="Download verified PDF report">
+                            Export PDF
+                        </button>
+                    </div>
                 </div>
                 <div id="report-content" class="markdown-body"></div>
             </div>
-            
+
+            <!-- Interactive Dashboard Panel -->
+            <div class="panel dashboard-panel panel-card" id="dashboard-panel">
+                <div class="panel-header">
+                    <h2>Interactive Dashboard</h2>
+                    <div class="dashboard-tabs" id="dashboard-tabs">
+                        <button class="dash-tab-btn active" data-tab="overview">Overview &amp; Explorer</button>
+                        <button class="dash-tab-btn" data-tab="correlations">Correlations &amp; Scatter</button>
+                        <button class="dash-tab-btn" data-tab="outliers">Outliers &amp; Distributions</button>
+                        <button class="dash-tab-btn hidden" id="temporal-tab-btn" data-tab="temporal">Temporal Trends</button>
+                    </div>
+                </div>
+
+                <!-- Tab 1: Overview & Column Explorer -->
+                <div class="dash-tab-content active" id="tab-overview">
+                    <div class="dash-two-col">
+                        <div class="dash-card">
+                            <div class="dash-card-header">
+                                <h3>Missing Values by Column (%)</h3>
+                            </div>
+                            <div id="dash-missing-chart" class="dash-chart"></div>
+                        </div>
+                        <div class="dash-card">
+                            <div class="dash-card-header">
+                                <h3>Column Distribution Explorer</h3>
+                                <select id="col-explorer-select" class="dash-select"></select>
+                            </div>
+                            <div id="col-explorer-metrics" class="col-metrics-strip"></div>
+                            <div id="dash-col-chart" class="dash-chart"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Tab 2: Correlations & Interactive Scatter -->
+                <div class="dash-tab-content hidden" id="tab-correlations">
+                    <div class="dash-two-col">
+                        <div class="dash-card">
+                            <div class="dash-card-header">
+                                <h3>Correlation Matrix Heatmap</h3>
+                            </div>
+                            <div id="dash-heatmap-chart" class="dash-chart"></div>
+                        </div>
+                        <div class="dash-card">
+                            <div class="dash-card-header scatter-header">
+                                <h3>Interactive Scatter Explorer</h3>
+                                <div class="dash-controls">
+                                    <label>X <select id="scatter-x-select" class="dash-select"></select></label>
+                                    <label>Y <select id="scatter-y-select" class="dash-select"></select></label>
+                                    <label>Color <select id="scatter-color-select" class="dash-select"></select></label>
+                                </div>
+                            </div>
+                            <div id="scatter-stats-pill" class="col-metrics-strip"></div>
+                            <div id="dash-scatter-chart" class="dash-chart"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Tab 3: Outliers & Distributions -->
+                <div class="dash-tab-content hidden" id="tab-outliers">
+                    <div class="dash-two-col">
+                        <div class="dash-card">
+                            <div class="dash-card-header">
+                                <h3>Univariate Outliers (IQR Rule)</h3>
+                            </div>
+                            <div id="dash-outliers-chart" class="dash-chart"></div>
+                        </div>
+                        <div class="dash-card">
+                            <div class="dash-card-header">
+                                <h3>Numeric Boxplot Summary</h3>
+                            </div>
+                            <div id="outliers-summary-table" class="dash-table-wrap"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Tab 4: Temporal Trends -->
+                <div class="dash-tab-content hidden" id="tab-temporal">
+                    <div class="dash-card">
+                        <div class="dash-card-header">
+                            <h3>Time-Series Trend</h3>
+                            <select id="temporal-col-select" class="dash-select"></select>
+                        </div>
+                        <div id="dash-temporal-chart" class="dash-chart"></div>
+                    </div>
+                </div>
+            </div>
+
             <div class="panel lux-panel panel-card" id="lux-panel" style="display: none;">
                 <div class="panel-header">
                     <h2>Visual Exploration</h2>
@@ -81,4 +187,5 @@
     </main>
     <script src="/static/app.js"></script>
 </body>
+
 </html>

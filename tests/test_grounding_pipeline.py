@@ -10,6 +10,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from engine.pdf_export import generate_pdf_report
 from engine.stage3_validation import extract_numbers_from_text, validate_report
 
 
@@ -413,6 +414,83 @@ class TestStage1EvidenceRegistry(unittest.TestCase):
         self.assertTrue(any(f["metric"] == "mean" and f["column"] == "revenue_inr" and f["unit"] == "INR" for f in facts))
         self.assertTrue(any(f["metric"] == "mean" and f["column"] == "returns" and f["unit"] == "count" for f in facts))
         self.assertTrue(any(f["metric"] == "top_category_count" and f["group"] == "Electronics" for f in facts))
+        self.assertIn("dashboard", stats_json)
+        self.assertEqual(stats_json["dashboard"]["kpis"]["rows"], 5)
+        self.assertIn("revenue_inr", stats_json["dashboard"]["distributions"])
+        self.assertGreater(len(stats_json["dashboard"]["correlation_matrix"]), 0)
+        self.assertEqual(len(stats_json["dashboard"]["scatter_sample"]), 5)
+
+
+class TestPDFExport(unittest.TestCase):
+    def test_generate_pdf_report_returns_valid_pdf_bytes(self):
+        registry = _sample_registry()
+        validated = validate_report(
+            {
+                "report_title": "Sales PDF Test",
+                "claims": [
+                    {
+                        "fact_id": "fact_001",
+                        "metric": "mean",
+                        "column": "revenue",
+                        "unit": "INR",
+                        "section": "Key Findings",
+                        "interpretation": "Average revenue is strong.",
+                    },
+                    {
+                        "fact_id": "fact_002",
+                        "metric": "mean",
+                        "column": "returns",
+                        "unit": "count",
+                        "section": "Key Findings",
+                        "interpretation": "The average return count is relatively low.",
+                    },
+                ],
+            },
+            registry,
+        )
+        pdf_bytes = generate_pdf_report({
+            "dataset_name": "sales_2025.csv",
+            "stats": registry,
+            "verified_claims": validated["verified_claims"],
+            "flags": validated["flags"],
+            "is_valid": validated["is_valid"],
+            "report_validated": validated["validated_text"],
+        })
+        self.assertIsInstance(pdf_bytes, bytes)
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-1."))
+        self.assertIn(b"%%EOF", pdf_bytes)
+        self.assertIn(b"sales_2025.csv", pdf_bytes)
+        self.assertIn(b"1,200 INR", pdf_bytes)
+
+    def test_generate_pdf_report_handles_multipage_and_flags(self):
+        registry = _sample_registry()
+        many_claims = [
+            {
+                "fact_id": "fact_002",
+                "metric": "mean",
+                "column": "returns",
+                "unit": "count",
+                "section": f"Section {i // 10}",
+                "interpretation": f"Repeated grounded observation number text block for entry verification.",
+            }
+            for i in range(45)
+        ]
+        many_claims.append({
+            "fact_id": "fact_999",
+            "interpretation": "Hallucinated claim",
+        })
+        validated = validate_report({"claims": many_claims}, registry)
+        pdf_bytes = generate_pdf_report({
+            "dataset_name": "multi.csv",
+            "stats": registry,
+            "verified_claims": validated["verified_claims"],
+            "flags": validated["flags"],
+            "is_valid": validated["is_valid"],
+            "report_validated": validated["validated_text"],
+        })
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-1."))
+        self.assertIn(b"%%EOF", pdf_bytes)
+        self.assertIn(b"fact_999", pdf_bytes)
 
 
 if __name__ == "__main__":
