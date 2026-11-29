@@ -4,7 +4,10 @@ import os
 import re
 import pandas as pd
 # pyrefly: ignore [missing-import]
-import lux
+try:
+    import lux
+except ImportError:
+    lux = None
 from flask import Flask, request, jsonify, render_template, send_file
 from werkzeug.utils import secure_filename
 from engine import process_dataframe, generate_report, validate_report, generate_pdf_report
@@ -35,26 +38,30 @@ def analyze():
     try:
         df = pd.read_csv(file)
 
-        lux_df = df.copy()
-        for col in lux_df.columns:
-            if lux_df[col].dtype == 'object':
-                lux_df[col] = lux_df[col].astype(str)
-
-        lux_df.maintain_metadata()
-
         lux_charts = {}
-        for category, vis_list in lux_df.recommendation.items():
-            if vis_list:
-                lux_charts[category] = []
-                for vis in vis_list[:4]:  # Limit to top 4 charts per category
-                    vl_str = vis.to_vegalite()
-                    vl_json_str = vl_str[vl_str.find('{'):]
-                    try:
-                        spec = json.loads(vl_json_str)
-                        spec['width'] = 'container'
-                        lux_charts[category].append(spec)
-                    except Exception:
-                        pass
+        if lux is not None:
+            try:
+                lux_df = df.copy()
+                for col in lux_df.columns:
+                    if lux_df[col].dtype == 'object':
+                        lux_df[col] = lux_df[col].astype(str)
+
+                lux_df.maintain_metadata()
+
+                for category, vis_list in lux_df.recommendation.items():
+                    if vis_list:
+                        lux_charts[category] = []
+                        for vis in vis_list[:4]:  # Limit to top 4 charts per category
+                            vl_str = vis.to_vegalite()
+                            vl_json_str = vl_str[vl_str.find('{'):]
+                            try:
+                                spec = json.loads(vl_json_str)
+                                spec['width'] = 'container'
+                                lux_charts[category].append(spec)
+                            except Exception:
+                                pass
+            except Exception:
+                lux_charts = {}
 
         # Stage 1: Statistics Engine & Evidence Registry
         stats_json = process_dataframe(df)

@@ -96,7 +96,7 @@ C-->H[Interactive Vega-Lite &amp; Lux Dashboards]
 |-----------|--------------|
 | Backend | Flask, Python |
 | Data Analysis | Pandas, NumPy, SciPy, Statsmodels, Scikit-learn |
-| AI | Google Gemini (`google-genai`, `gemini-2.5-flash`) |
+| AI | Google Gemini (`google-genai`, `gemini-flash-latest` with fast fallback) |
 | Visualizations | Vega-Lite 5, Vega-Embed, Lux (`lux-api`) |
 | PDF Export | `fpdf2` (with built-in pure-Python PDF 1.4 fallback) |
 | Frontend | HTML, CSS, JavaScript, Marked.js |

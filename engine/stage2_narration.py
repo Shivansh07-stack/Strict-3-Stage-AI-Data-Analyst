@@ -1,8 +1,52 @@
 import json
 import os
 import re
+import time
 from google import genai
 from google.genai import types
+
+
+_DEFAULT_MODEL_CHAIN = (
+    "gemini-flash-latest",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+)
+
+
+def _candidate_models():
+    """Return deduplicated ordered model fallback list."""
+    primary = os.environ.get("GEMINI_MODEL", "gemini-flash-latest").strip()
+    seen = set()
+    models = []
+    for name in (primary, *_DEFAULT_MODEL_CHAIN):
+        if name and name not in seen:
+            seen.add(name)
+            models.append(name)
+    return models
+
+
+def _is_retryable_or_fallback_error(exc):
+    msg = str(exc).upper()
+    return any(
+        token in msg
+        for token in (
+            "503",
+            "504",
+            "500",
+            "UNAVAILABLE",
+            "DEADLINE_EXCEEDED",
+            "INTERNAL",
+            "429",
+            "RESOURCE_EXHAUSTED",
+            "404",
+            "NOT_FOUND",
+            "HIGH DEMAND",
+            "TIMEOUT",
+            "TIMED OUT",
+        )
+    )
 
 
 def _parse_json_response(raw_text):
@@ -18,11 +62,27 @@ def _parse_json_response(raw_text):
     return parsed
 
 
+def _create_client(api_key):
+    """Create a Gemini client with fast per-request timeout and single-attempt HTTP behavior."""
+    http_opts_cls = getattr(types, "HttpOptions", None)
+    retry_opts_cls = getattr(types, "HttpRetryOptions", None)
+    if http_opts_cls and retry_opts_cls:
+        return genai.Client(
+            api_key=api_key,
+            http_options=http_opts_cls(
+                timeout=25000,
+                retry_options=retry_opts_cls(attempts=1),
+            ),
+        )
+    return genai.Client(api_key=api_key)
+
+
 def generate_report(stats_json):
     """
     Stage 2 - Narration Engine
     Prompts Gemini with the Stage 1 evidence registry (`facts`) and requires
     structured evidence-backed claims without ungrounded numeric assertions.
+    Fails over quickly across active Gemini models on 503/429/404 errors.
     """
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
@@ -32,7 +92,7 @@ def generate_report(stats_json):
     if not facts:
         raise ValueError("No facts found in Stage 1 output for Stage 2 narration.")
 
-    client = genai.Client(api_key=api_key)
+    client = _create_client(api_key)
 
     evidence_payload = {"facts": facts}
     prompt = f"""
@@ -66,13 +126,24 @@ EVIDENCE REGISTRY:
 {json.dumps(evidence_payload, indent=2)}
 """
 
-    response = client.models.generate_content(
-        model='gemini-2.5-flash',
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0.1,
-        ),
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        temperature=0.1,
     )
 
-    return _parse_json_response(response.text)
+    last_error = None
+    for model_name in _candidate_models():
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=config,
+            )
+            return _parse_json_response(response.text)
+        except Exception as exc:
+            last_error = exc
+            if not _is_retryable_or_fallback_error(exc):
+                raise
+            time.sleep(0.3)
+
+    raise RuntimeError(f"All Gemini models failed after fast failover. Last error: {last_error}")

@@ -107,7 +107,7 @@ def _generate_with_fpdf(report_data):
     # Title
     pdf.set_font("Helvetica", "B", 18)
     pdf.set_text_color(20, 30, 45)
-    pdf.cell(0, 10, _sanitize_ascii(f"Analysis Report: {report_data['dataset_name']}"), ln=True)
+    pdf.cell(0, 10, _sanitize_ascii(f"Analysis Report: {report_data['dataset_name']}"), new_x="LMARGIN", new_y="NEXT")
 
     pdf.set_font("Helvetica", "", 10)
     pdf.set_text_color(80, 90, 105)
@@ -115,7 +115,8 @@ def _generate_with_fpdf(report_data):
         0,
         6,
         _sanitize_ascii(f"Generated: {report_data['timestamp']}   |   Status: {report_data['status_label']}"),
-        ln=True,
+        new_x="LMARGIN",
+        new_y="NEXT",
     )
     pdf.ln(4)
 
@@ -132,14 +133,15 @@ def _generate_with_fpdf(report_data):
     pdf.set_fill_color(240, 244, 250)
     pdf.set_font("Helvetica", "B", 11)
     pdf.set_text_color(20, 30, 45)
-    pdf.cell(0, 8, "Dataset Overview", ln=True, fill=True)
+    pdf.cell(0, 8, "Dataset Overview", new_x="LMARGIN", new_y="NEXT", fill=True)
     pdf.set_font("Helvetica", "", 10)
     summary_line = (
         f"Rows: {rows}   |   Columns: {cols}   |   Missing Cells: {missing_pct}%   |   "
         f"Significant Correlations: {corr_count}   |   Outliers: {uni_outliers}   |   "
         f"Evidence Facts: {facts_count}"
     )
-    pdf.multi_cell(0, 6, _sanitize_ascii(summary_line))
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(pdf.epw, 6, _sanitize_ascii(summary_line), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(4)
 
     # Verified Sections
@@ -147,7 +149,7 @@ def _generate_with_fpdf(report_data):
         for section_name, claims in report_data["sections"].items():
             pdf.set_font("Helvetica", "B", 13)
             pdf.set_text_color(31, 111, 235)
-            pdf.cell(0, 8, _sanitize_ascii(section_name), ln=True)
+            pdf.cell(0, 8, _sanitize_ascii(section_name), new_x="LMARGIN", new_y="NEXT")
             pdf.set_draw_color(210, 218, 228)
             pdf.line(pdf.l_margin, pdf.get_y(), pdf.w - pdf.r_margin, pdf.get_y())
             pdf.ln(3)
@@ -167,31 +169,34 @@ def _generate_with_fpdf(report_data):
                 )
                 pdf.set_font("Helvetica", "B", 10)
                 pdf.set_text_color(25, 35, 50)
-                pdf.multi_cell(0, 6, _sanitize_ascii(headline))
+                pdf.set_x(pdf.l_margin)
+                pdf.multi_cell(pdf.epw, 6, _sanitize_ascii(headline), new_x="LMARGIN", new_y="NEXT")
 
                 pdf.set_font("Helvetica", "", 10)
                 pdf.set_text_color(55, 65, 80)
-                pdf.multi_cell(0, 5.5, _sanitize_ascii(f"  {claim.get('interpretation', '')}"))
+                pdf.set_x(pdf.l_margin)
+                pdf.multi_cell(pdf.epw, 5.5, _sanitize_ascii(f"  {claim.get('interpretation', '')}"), new_x="LMARGIN", new_y="NEXT")
                 pdf.ln(2)
             pdf.ln(2)
     elif report_data["report_validated"]:
         pdf.set_font("Helvetica", "", 10)
         plain = re.sub(r"<[^>]+>", "", report_data["report_validated"])
-        pdf.multi_cell(0, 6, _sanitize_ascii(plain))
+        pdf.set_x(pdf.l_margin)
+        pdf.multi_cell(pdf.epw, 6, _sanitize_ascii(plain), new_x="LMARGIN", new_y="NEXT")
         pdf.ln(3)
 
     # Correlations Table
     if report_data["correlations"]:
         pdf.set_font("Helvetica", "B", 12)
         pdf.set_text_color(31, 111, 235)
-        pdf.cell(0, 8, "Top Statistically Significant Correlations (FDR-Corrected)", ln=True)
+        pdf.cell(0, 8, "Top Statistically Significant Correlations (FDR-Corrected)", new_x="LMARGIN", new_y="NEXT")
         pdf.set_font("Helvetica", "B", 9)
         pdf.set_fill_color(235, 240, 247)
         pdf.set_text_color(20, 30, 45)
         pdf.cell(75, 7, "Column Pair", border=1, fill=True)
         pdf.cell(35, 7, "Pearson r", border=1, fill=True)
         pdf.cell(35, 7, "Spearman r", border=1, fill=True)
-        pdf.cell(45, 7, "FDR p-value", border=1, fill=True, ln=True)
+        pdf.cell(45, 7, "FDR p-value", border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
 
         pdf.set_font("Helvetica", "", 9)
         for corr in report_data["correlations"][:15]:
@@ -199,19 +204,20 @@ def _generate_with_fpdf(report_data):
             pdf.cell(75, 6, _sanitize_ascii(pair[:36]), border=1)
             pdf.cell(35, 6, _sanitize_ascii(str(corr.get("pearson_r"))), border=1)
             pdf.cell(35, 6, _sanitize_ascii(str(corr.get("spearman_r"))), border=1)
-            pdf.cell(45, 6, _sanitize_ascii(str(corr.get("pearson_p_corrected"))), border=1, ln=True)
+            pdf.cell(45, 6, _sanitize_ascii(str(corr.get("pearson_p_corrected"))), border=1, new_x="LMARGIN", new_y="NEXT")
         pdf.ln(4)
 
     # Rejected Claims
     if report_data["flags"]:
         pdf.set_font("Helvetica", "B", 12)
         pdf.set_text_color(200, 45, 45)
-        pdf.cell(0, 8, "Rejected / Unverified Claims", ln=True)
+        pdf.cell(0, 8, "Rejected / Unverified Claims", new_x="LMARGIN", new_y="NEXT")
         pdf.set_font("Helvetica", "", 9)
         for flag in report_data["flags"]:
             reasons = "; ".join(flag.get("reasons", []))
             line = f"[{flag.get('fact_id') or 'unknown'}] {flag.get('interpretation', '')} -> {reasons}"
-            pdf.multi_cell(0, 5.5, _sanitize_ascii(line))
+            pdf.set_x(pdf.l_margin)
+            pdf.multi_cell(pdf.epw, 5.5, _sanitize_ascii(line), new_x="LMARGIN", new_y="NEXT")
             pdf.ln(1)
 
     output = pdf.output()

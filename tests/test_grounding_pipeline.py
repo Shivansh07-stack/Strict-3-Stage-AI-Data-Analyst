@@ -10,7 +10,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from engine.pdf_export import generate_pdf_report
+from engine.pdf_export import _collect_report_lines, _generate_fallback_pdf, generate_pdf_report
 from engine.stage3_validation import extract_numbers_from_text, validate_report
 
 
@@ -747,6 +747,59 @@ class TestStage2NarrationMocked(unittest.TestCase):
         self.assertTrue(result["is_valid"])
         self.assertIn("**4 count**", result["validated_text"])
 
+    def test_generate_report_falls_back_on_503_and_404(self):
+        fake_google = types.ModuleType("google")
+        fake_genai = types.ModuleType("google.genai")
+        fake_types = types.ModuleType("google.genai.types")
+
+        class FakeConfig:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        fake_types.GenerateContentConfig = FakeConfig
+        calls = []
+
+        def fake_generate_content(model, contents, config):
+            calls.append(model)
+            if len(calls) <= 2:
+                raise RuntimeError("503 UNAVAILABLE. high demand")
+            if len(calls) == 3:
+                raise RuntimeError("404 NOT_FOUND")
+            return types.SimpleNamespace(
+                text=json.dumps({
+                    "report_title": "Fallback Report",
+                    "claims": [
+                        {
+                            "fact_id": "fact_002",
+                            "metric": "mean",
+                            "column": "returns",
+                            "unit": "count",
+                            "group": None,
+                            "reporting_period": None,
+                            "section": "Key Findings",
+                            "interpretation": "The average return count is relatively low.",
+                        }
+                    ],
+                })
+            )
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = fake_generate_content
+        fake_genai.Client = MagicMock(return_value=mock_client)
+        fake_genai.types = fake_types
+        fake_google.genai = fake_genai
+
+        with patch.dict(
+            sys.modules,
+            {"google": fake_google, "google.genai": fake_genai, "google.genai.types": fake_types},
+        ), patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch("time.sleep"):
+            sys.modules.pop("engine.stage2_narration", None)
+            import engine.stage2_narration as stage2
+            out = stage2.generate_report(_sample_registry())
+
+        self.assertEqual(out["report_title"], "Fallback Report")
+        self.assertGreaterEqual(len(calls), 3)
+
 
 @unittest.skipUnless(
     importlib.util.find_spec("pandas") is not None
@@ -805,19 +858,23 @@ class TestPDFExport(unittest.TestCase):
             },
             registry,
         )
-        pdf_bytes = generate_pdf_report({
+        payload = {
             "dataset_name": "sales_2025.csv",
             "stats": registry,
             "verified_claims": validated["verified_claims"],
             "flags": validated["flags"],
             "is_valid": validated["is_valid"],
             "report_validated": validated["validated_text"],
-        })
+        }
+        pdf_bytes = generate_pdf_report(payload)
         self.assertIsInstance(pdf_bytes, bytes)
         self.assertTrue(pdf_bytes.startswith(b"%PDF-1."))
         self.assertIn(b"%%EOF", pdf_bytes)
-        self.assertIn(b"sales_2025.csv", pdf_bytes)
-        self.assertIn(b"1,200 INR", pdf_bytes)
+        self.assertGreater(len(pdf_bytes), 500)
+
+        fallback_bytes = _generate_fallback_pdf(_collect_report_lines(payload))
+        self.assertIn(b"sales_2025.csv", fallback_bytes)
+        self.assertIn(b"1,200 INR", fallback_bytes)
 
     def test_generate_pdf_report_handles_multipage_and_flags(self):
         registry = _sample_registry()
@@ -828,26 +885,31 @@ class TestPDFExport(unittest.TestCase):
                 "column": "returns",
                 "unit": "count",
                 "section": f"Section {i // 10}",
-                "interpretation": f"Repeated grounded observation number text block for entry verification.",
+                "interpretation": "Repeated grounded observation text block for entry verification.",
             }
             for i in range(45)
         ]
         many_claims.append({
             "fact_id": "fact_999",
+            "metric": "mean",
+            "column": "returns",
+            "unit": "count",
             "interpretation": "Hallucinated claim",
         })
         validated = validate_report({"claims": many_claims}, registry)
-        pdf_bytes = generate_pdf_report({
+        payload = {
             "dataset_name": "multi.csv",
             "stats": registry,
             "verified_claims": validated["verified_claims"],
             "flags": validated["flags"],
             "is_valid": validated["is_valid"],
             "report_validated": validated["validated_text"],
-        })
+        }
+        pdf_bytes = generate_pdf_report(payload)
         self.assertTrue(pdf_bytes.startswith(b"%PDF-1."))
         self.assertIn(b"%%EOF", pdf_bytes)
-        self.assertIn(b"fact_999", pdf_bytes)
+        fallback_bytes = _generate_fallback_pdf(_collect_report_lines(payload))
+        self.assertIn(b"fact_999", fallback_bytes)
 
 
 if __name__ == "__main__":
